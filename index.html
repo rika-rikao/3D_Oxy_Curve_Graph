@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 酸素解離曲線 & CO中毒シミュレーター</title>
+
+    <!-- PWA 設定 -->
+    <link rel="manifest" href="./manifest.json">
+    <meta name="theme-color" content="#0d6efd">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="酸素解離曲線">
+    <link rel="apple-touch-icon" href="./icon-192.png">
+    <link rel="icon" type="image/svg+xml" href="./icon.svg">
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
+    <style>
+        body { background-color: #f8f9fa; font-size: 0.9rem; height: 100vh; overflow: hidden; margin: 0; padding: 0; }
+        .app-container { display: flex; height: 100vh; width: 100vw; }
+        
+        .panel-left { width: 22%; min-width: 210px; resize: horizontal; overflow: auto; background: #fff; border-right: 2px solid #dee2e6; padding: 15px; z-index: 10; }
+        .panel-center { flex-grow: 1; width: 48%; min-width: 300px; resize: horizontal; overflow: auto; background: #fff; padding: 15px; display: flex; flex-direction: column; }
+        .panel-right { flex-grow: 1; min-width: 260px; overflow-y: auto; background: #f8f9fa; border-left: 2px solid #dee2e6; padding: 15px; }
+
+        /* グラフ領域のタッチイベントをブラウザのスクロール/ズームと競合させない */
+        #graph-container {
+            flex-grow: 1;
+            width: 100%;
+            min-height: 400px;
+            border-radius: 8px;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        
+        .point-config { border-left: 4px solid #0d6efd; margin-bottom: 15px; background: #fff; padding: 12px; border-radius: 4px; border: 1px solid #dee2e6; position: relative; }
+        .slider-row { display: flex; align-items: center; margin-bottom: 6px; font-size: 0.85em; }
+        .slider-label { width: 35%; font-weight: 600; white-space: nowrap; overflow: hidden; display: flex; align-items: center; justify-content: space-between; padding-right: 5px; }
+        .slider-input { width: 40%; padding: 0 5px; }
+        .number-input { width: 25%; }
+        
+        .status-card { border-radius: 6px; padding: 10px; margin-bottom: 12px; border: 1px solid #dee2e6; background: #fafafa; }
+        .status-card h6 { margin-bottom: 8px; font-weight: bold; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+        .progress-stack { height: 22px; font-size: 0.72rem; font-weight: bold; border: 1px solid #ccc; }
+        
+        .alert-custom { display: none; margin-bottom: 10px; padding: 10px; font-size: 0.85em; font-weight: bold; }
+        .co-alert { background-color: #fff3cd; border-left: 5px solid #ffc107; padding: 10px; font-size: 0.85em; margin-bottom: 15px; display: none; }
+        
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+
+        /* タブレット・スマホ向けのレスポンシブ対応（縦積み＆全体スクロール・ピンチ可能に） */
+        @media (max-width: 1024px) {
+            body { height: auto; overflow: auto; }
+            .app-container { flex-direction: column; height: auto; width: 100%; }
+            .panel-left, .panel-center, .panel-right {
+                width: 100% !important;
+                min-width: 100% !important;
+                resize: none;
+                border-left: none;
+                border-right: none;
+                border-bottom: 2px solid #dee2e6;
+                overflow: visible;
+            }
+            .panel-center { order: 1; }
+            .panel-right { order: 2; }
+            .panel-left { order: 3; }
+            #graph-container { height: 58vh; min-height: 360px; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <div class="panel-left" id="panel-left">
+        <h5 class="fw-bold mb-3 border-bottom pb-2">📊 状態・ヘモグロビン割合</h5>
+        <div id="status-container"></div>
+    </div>
+
+    <div class="panel-center" id="panel-center">
+        <div id="alert-2d" class="alert alert-warning alert-custom text-dark border-warning">
+            ⚠️ ポイント1と2において異なる環境条件が指定されたため、単一の曲面形成ができず、指定条件の曲線を抽出して表現しています（Z軸比較モード）。
+        </div>
+        <div id="co-alert" class="co-alert text-dark">
+            <b>💡 【注釈】HbCO と HbCO₂ の違い</b><br>
+            <span style="color:#d32f2f;">HbCO</span> は一酸化炭素(CO)が結合したもので、酸素の約230倍の親和性（ミオグロビンでは約30倍）を持ち酸素運搬を阻害します。<br>
+            一方 <span style="color:#1976d2;">HbCO₂</span> は二酸化炭素(CO₂)が結合したもので、正常なCO₂運搬を担う生体に必要な物質です。
+        </div>
+        
+        <div id="graph-container"></div>
+        
+        <div class="mt-2 d-flex flex-wrap gap-2 justify-content-center">
+            <button class="btn btn-sm btn-outline-primary" id="btn-cam-front" onclick="setCamera('front')">🟦 正面 (原点)</button>
+            <button class="btn btn-sm btn-outline-secondary" id="btn-cam-angle" onclick="setCamera('angle')">📐 斜め視点</button>
+            <button class="btn btn-sm btn-danger" id="btn-2d-toggle" onclick="toggleManual2D()">🎦 2D投影モード切替</button>
+            <button class="btn btn-sm btn-dark" id="btn-flat-toggle" onclick="toggleFlat2D()">📈 完全平面モード</button>
+            <button class="btn btn-sm btn-outline-dark" id="btn-zoom-reset" onclick="resetGraphZoom()">🔍 ズームリセット</button>
+        </div>
+    </div>
+
+    <div class="panel-right" id="panel-right">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h5 class="fw-bold m-0">⚙️ 設定パネル</h5>
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="coModeToggle" onchange="toggleCOMode()">
+                <label class="form-check-label fw-bold text-danger" for="coModeToggle">🔥 CO中毒モード</label>
+            </div>
+        </div>
+        
+        <div class="mb-3 p-3 border rounded bg-white shadow-sm">
+            <label class="form-label fw-bold mb-1">Y軸 (奥行き) の変数選択</label>
+            <select class="form-select form-select-sm mb-3" id="yAxisVar" onchange="buildUI()">
+                <option value="pCO2">二酸化炭素分圧 (pCO₂)</option>
+                <option value="pH">pH</option>
+                <option value="Temp">体温 (Temp)</option>
+                <option value="DPG">2,3-DPG</option>
+            </select>
+
+            <label class="form-label fw-bold mb-1">比較する呼吸色素</label>
+            <div class="d-flex flex-column gap-1" style="font-size: 0.85em;">
+                <label><input class="form-check-input pigment-cb me-1" type="checkbox" value="HbA" checked onchange="updateGraph()">成人Hb (HbA)</label>
+                <label><input class="form-check-input pigment-cb me-1" type="checkbox" value="HbF" onchange="updateGraph()">胎児Hb (HbF)</label>
+                <label><input class="form-check-input pigment-cb me-1" type="checkbox" value="Myoglobin" onchange="updateGraph()">ミオグロビン</label>
+                <label><input class="form-check-input pigment-cb me-1" type="checkbox" value="Leghemoglobin" onchange="updateGraph()">レグヘモグロビン</label>
+                <label><input class="form-check-input pigment-cb me-1" type="checkbox" value="Hemocyanin" onchange="updateGraph()">ヘモシアニン</label>
+            </div>
+        </div>
+
+        <h6 class="fw-bold border-bottom pb-1">ポイント詳細設定</h6>
+        
+        <div class="point-config" style="border-left-color: #dc3545;">
+            <div class="form-check form-switch" style="position: absolute; top: 10px; right: 10px;">
+                <input class="form-check-input" type="checkbox" id="show_p1" checked onchange="updateGraph()">
+            </div>
+            <div class="d-flex justify-content-between mb-2 mt-1 pe-4">
+                <input type="text" id="label1" class="form-control form-control-sm fw-bold text-danger w-50" value="肺胞毛細血管" onchange="updateGraph()">
+                <select id="pig1" class="form-select form-select-sm w-50 ms-2" onchange="updateGraph()">
+                    <option value="HbA">HbA</option><option value="HbF">HbF</option><option value="Myoglobin">ミオグロビン</option><option value="Leghemoglobin">レグヘモグロビン</option><option value="Hemocyanin">ヘモシアニン</option>
+                </select>
+            </div>
+            <div id="point1-ui"></div>
+        </div>
+
+        <div class="point-config" style="border-left-color: #0d6efd;">
+            <div class="form-check form-switch" style="position: absolute; top: 10px; right: 10px;">
+                <input class="form-check-input" type="checkbox" id="show_p2" checked onchange="updateGraph()">
+            </div>
+            <div class="d-flex justify-content-between mb-2 mt-1 pe-4">
+                <input type="text" id="label2" class="form-control form-control-sm fw-bold text-primary w-50" value="末梢組織(活動筋)" onchange="updateGraph()">
+                <select id="pig2" class="form-select form-select-sm w-50 ms-2" onchange="updateGraph()">
+                    <option value="HbA">HbA</option><option value="HbF">HbF</option><option value="Myoglobin">ミオグロビン</option><option value="Leghemoglobin">レグヘモグロビン</option><option value="Hemocyanin">ヘモシアニン</option>
+                </select>
+            </div>
+            <div id="point2-ui"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const varsInfo = {
+        pO2:  { name: "pO₂", unit: "mmHg", min: 0, max: 100, def: 100, step: 1 },
+        pCO2: { name: "pCO₂", unit: "mmHg", min: 0, max: 100, def: 40, step: 1, rev: false },
+        pH:   { name: "pH", unit: "", min: 6.8, max: 7.8, def: 7.4, step: 0.01, rev: true },
+        Temp: { name: "体温", unit: "°C", min: 20, max: 45, def: 37, step: 0.1, rev: false },
+        DPG:  { name: "DPG", unit: "mmol/L", min: 0, max: 15, def: 4.5, step: 0.1, rev: false },
+        pCO:  { name: "pCO (CO分圧)", unit: "mmHg", min: 0, max: 0.5, def: 0, step: 0.01, rev: false }
+    };
+
+    // Myoglobin の CO 親和性比 M は実際の生理学的値（約30）に補正
+    const pigments = {
+        HbA: { n: 2.7, baseP50: 26.8, M: 230 },
+        HbF: { n: 3.0, baseP50: 20.0, M: 230 },
+        Myoglobin: { n: 1.0, baseP50: 2.8, M: 30 },
+        Leghemoglobin: { n: 1.0, baseP50: 1.5, M: 30 },
+        Hemocyanin: { n: 4.0, baseP50: 35.0, M: 0 }
+    };
+
+    const pigmentColors = {
+        HbA: { x: [255,0,0], y: [0,0,255], xy: [255,0,255] },
+        HbF: { x: [0,200,0], y: [255,128,0], xy: [128,128,0] },
+        Myoglobin: { x: [255,105,180], y: [0,200,200], xy: [150,150,255] },
+        Leghemoglobin: { x: [139,0,0], y: [0,100,0], xy: [100,100,50] },
+        Hemocyanin: { x: [128,0,128], y: [200,200,0], xy: [100,100,100] }
+    };
+
+    const plotlyConfig = {
+        responsive: true,
+        scrollZoom: true,
+        displaylogo: false
+    };
+
+    let currentCamera = { eye: { x: 0, y: -2.3, z: 0.1 }, up: { x: 0, y: 0, z: 1 } };
+    let isManual2D = false;
+    let isFlat2DMode = false;
+    let isCOMode = false;
+    let isPlotlyInitialized = false;
+
+    // 対数緩衝式 (pCO2=70 -> pH 7.21) に合わせた初期値
+    let currentVals = {
+        1: { pO2: 100, pCO2: 40, pH: 7.40, Temp: 37, DPG: 4.5, pCO: 0 },
+        2: { pO2: 20,  pCO2: 70, pH: 7.21, Temp: 37, DPG: 4.5, pCO: 0 }
+    };
+    
+    let baseMetabolicPH = { 1: 7.40, 2: 7.40 };
+    let unlocked = { 1: {}, 2: {} };
+
+    // 血液の急性CO2緩衝能に基づく pCO2 -> pH 変換（Henderson-Hasselbalch 対数近似）
+    function calcPHFromPCO2(basePH, pCO2) {
+        return basePH - 0.78 * Math.log10(Math.max(5, pCO2) / 40);
+    }
+
+    function calcBasePH(pH, pCO2) {
+        return pH + 0.78 * Math.log10(Math.max(5, pCO2) / 40);
+    }
+
+    function calcSaturation(pO2, env, pigName) {
+        let pig = pigments[pigName];
+        if (!pig) return { O2: 0, CO: 0, Deoxy: 100 };
+        
+        let eff_pO2 = pO2 + (pig.M * (env.pCO || 0)); 
+        if (eff_pO2 <= 0) return { O2: 0, CO: 0, Deoxy: 100 };
+
+        let S_total = 0;
+        
+        if (["HbA", "HbF"].includes(pigName)) {
+            let logShift = 0.40 * (7.4 - env.pH) + 0.06 * Math.log10(Math.max(1, env.pCO2) / 40) + 0.024 * (env.Temp - 37);
+            if (pigName === "HbA") logShift += 0.015 * (env.DPG - 4.5);
+            
+            let x_total = eff_pO2 / Math.pow(10, logShift) * (26.8 / pig.baseP50);
+            S_total = 100 / ((23400 / (Math.pow(x_total, 3) + 150 * x_total)) + 1);
+        } else {
+            let logShift = (pigName === "Hemocyanin") ? (0.40 * (7.4 - env.pH) + 0.024 * (env.Temp - 37)) : 0;
+            let p50 = pig.baseP50 * Math.pow(10, logShift);
+            S_total = (Math.pow(eff_pO2, pig.n) / (Math.pow(eff_pO2, pig.n) + Math.pow(p50, pig.n))) * 100;
+        }
+        
+        let SaO2 = S_total * (pO2 / eff_pO2);
+        let SCO = S_total * ((pig.M * (env.pCO || 0)) / eff_pO2);
+        
+        if (pO2 === 0 && (env.pCO || 0) === 0) { SaO2 = 0; SCO = 0; }
+        
+        return { O2: Math.min(100, Math.max(0, SaO2)), CO: Math.min(100, Math.max(0, SCO)), Deoxy: Math.max(0, 100 - SaO2 - SCO) };
+    }
+
+    function getRGB(tx, ty, pigName) {
+        let c00 = [255,255,255], cols = pigmentColors[pigName];
+        let r = Math.round(c00[0]*(1-tx)*(1-ty) + cols.x[0]*tx*(1-ty) + cols.y[0]*(1-tx)*ty + cols.xy[0]*tx*ty);
+        let g = Math.round(c00[1]*(1-tx)*(1-ty) + cols.x[1]*tx*(1-ty) + cols.y[1]*(1-tx)*ty + cols.xy[1]*tx*ty);
+        let b = Math.round(c00[2]*(1-tx)*(1-ty) + cols.x[2]*tx*(1-ty) + cols.y[2]*(1-tx)*ty + cols.xy[2]*tx*ty);
+        return `rgb(${r},${g},${b})`;
+    }
+
+    function toggleCOMode() {
+        isCOMode = document.getElementById('coModeToggle').checked;
+        document.getElementById('co-alert').style.display = isCOMode ? 'block' : 'none';
+        if (!isCOMode) { currentVals[1].pCO = 0; currentVals[2].pCO = 0; }
+        buildUI();
+    }
+
+    function buildUI() {
+        const yVar = document.getElementById('yAxisVar').value;
+        let keys = ['pO2', yVar, ...Object.keys(varsInfo).filter(k => k !== 'pO2' && k !== yVar && k !== 'pCO')];
+        if (isCOMode) keys.push('pCO'); 
+
+        [1, 2].forEach(id => {
+            let html = '';
+            keys.forEach(key => {
+                let isEdit = (key === 'pO2' || key === yVar || key === 'pCO'); 
+                html += createRow(id, key, isEdit, currentVals[id][key], yVar);
+            });
+            document.getElementById(`point${id}-ui`).innerHTML = html;
+        });
+
+        keys.forEach(key => {
+            [1, 2].forEach(id => {
+                let s = document.getElementById(`p${id}_${key}_range`);
+                let n = document.getElementById(`p${id}_${key}_num`);
+                if (!s || !n) return;
+
+                const updateVal = (e) => {
+                    let val = parseFloat(e.target.value);
+                    if (isNaN(val)) return;
+                    val = Math.max(varsInfo[key].min, Math.min(varsInfo[key].max, val));
+
+                    if (key === 'pCO2') {
+                        let newpH = calcPHFromPCO2(baseMetabolicPH[id], val);
+                        newpH = Math.max(varsInfo.pH.min, Math.min(varsInfo.pH.max, newpH));
+                        newpH = Math.round(newpH * 100) / 100;
+                        currentVals[id].pH = newpH;
+                        
+                        let pH_s = document.getElementById(`p${id}_pH_range`);
+                        let pH_n = document.getElementById(`p${id}_pH_num`);
+                        if (pH_s && pH_n) { pH_s.value = newpH; pH_n.value = newpH; }
+                    } else if (key === 'pH') {
+                        baseMetabolicPH[id] = calcBasePH(val, currentVals[id].pCO2);
+                    }
+                    
+                    currentVals[id][key] = val;
+                    s.value = val;
+                    n.value = val;
+                    updateGraph();
+                };
+
+                s.addEventListener('input', updateVal);
+                n.addEventListener('change', updateVal);
+            });
+        });
+        updateGraph();
+    }
+
+    function createRow(ptId, key, isEdit, val, yVar) {
+        let info = varsInfo[key];
+        let color = key === 'pO2' ? '#198754' : (key === yVar ? '#fd7e14' : '#6c757d');
+        if (key === 'pCO') color = '#dc3545';
+
+        // Y軸がpCO2のときのみ「pH (連動)」と表示
+        let displayName = (key === 'pH' && yVar === 'pCO2') ? 'pH (連動)' : info.name;
+        
+        let canEdit = isEdit || unlocked[ptId][key];
+        let dis = canEdit ? '' : 'disabled';
+        let chkState = unlocked[ptId][key] ? 'checked' : '';
+        let chk = isEdit ? '' : `<input type="checkbox" id="chk_p${ptId}_${key}" onchange="toggleEdit(${ptId}, '${key}')" title="編集ロック解除" ${chkState}>`;
+        
+        return `
+            <div class="slider-row">
+                <div class="slider-label" style="color: ${color}">${displayName} ${chk}</div>
+                <div class="slider-input"><input type="range" class="form-range" id="p${ptId}_${key}_range" min="${info.min}" max="${info.max}" step="${info.step}" value="${val}" ${dis}></div>
+                <div class="number-input"><input type="number" class="form-control form-control-sm" id="p${ptId}_${key}_num" min="${info.min}" max="${info.max}" step="${info.step}" value="${val}" ${dis}></div>
+            </div>`;
+    }
+
+    function toggleEdit(ptId, key) {
+        let on = document.getElementById(`chk_p${ptId}_${key}`).checked;
+        unlocked[ptId][key] = on;
+        document.getElementById(`p${ptId}_${key}_range`).disabled = !on;
+        document.getElementById(`p${ptId}_${key}_num`).disabled = !on;
+    }
+
+    function updateStatus(targets) {
+        let html = '';
+        targets.forEach(t => {
+            let sat = calcSaturation(t.p.pO2, t.p, t.p.pig);
+            let coHtml = isCOMode ? `<div class="progress-bar bg-secondary" style="width: ${sat.CO}%">${sat.CO >= 8 ? 'HbCO ' + sat.CO.toFixed(1) + '%' : ''}</div>` : '';
+            html += `
+            <div class="status-card" style="border-left: 5px solid ${t.color};">
+                <h6 style="color:${t.color}">${t.p.label} <small class="text-muted">(${t.p.pig})</small></h6>
+                <div class="progress progress-stack mb-2">
+                    <div class="progress-bar bg-danger" style="width: ${sat.O2}%">${sat.O2 >= 10 ? 'HbO₂ ' + sat.O2.toFixed(1) + '%' : ''}</div>
+                    ${coHtml}
+                    <div class="progress-bar bg-light text-dark" style="width: ${sat.Deoxy}%">${sat.Deoxy >= 10 ? 'Deoxy ' + sat.Deoxy.toFixed(1) + '%' : ''}</div>
+                </div>
+                <div style="font-size:0.8em; color:#555;">
+                    HbO₂: <b>${sat.O2.toFixed(1)}%</b>${isCOMode ? ` | HbCO: <b>${sat.CO.toFixed(1)}%</b>` : ''} | Deoxy: <b>${sat.Deoxy.toFixed(1)}%</b><br>
+                    pO₂: ${t.p.pO2} | pCO₂: ${t.p.pCO2} | pH: ${t.p.pH} | Temp: ${t.p.Temp}°C | DPG: ${t.p.DPG}${isCOMode ? ` | pCO: ${t.p.pCO}` : ''}
+                </div>
+            </div>`;
+        });
+        document.getElementById('status-container').innerHTML = html;
+    }
+
+    function updateGraph() {
+        const yVar = document.getElementById('yAxisVar').value;
+        const yInfo = varsInfo[yVar];
+        const selectedPigments = Array.from(document.querySelectorAll('.pigment-cb:checked')).map(cb => cb.value);
+
+        let p1 = { ...currentVals[1], label: document.getElementById('label1').value, pig: document.getElementById('pig1').value };
+        let p2 = { ...currentVals[2], label: document.getElementById('label2').value, pig: document.getElementById('pig2').value };
+        
+        let showP1 = document.getElementById('show_p1').checked;
+        let showP2 = document.getElementById('show_p2').checked;
+
+        let force2D = false;
+        if (showP1 && showP2 && !isFlat2DMode) {
+            let checkKeys = Object.keys(varsInfo).filter(k => k !== 'pO2' && k !== yVar);
+            if (!isCOMode) checkKeys = checkKeys.filter(k => k !== 'pCO');
+            
+            for (let k of checkKeys) {
+                if (k === 'pH' && yVar === 'pCO2') {
+                    let bPH1 = calcBasePH(p1.pH, p1.pCO2);
+                    let bPH2 = calcBasePH(p2.pH, p2.pCO2);
+                    if (Math.abs(bPH1 - bPH2) > 0.015) { force2D = true; break; }
+                } else {
+                    if (Math.abs(p1[k] - p2[k]) > 0.0001) { force2D = true; break; }
+                }
+            }
+        }
+        
+        document.getElementById('alert-2d').style.display = (force2D && !isFlat2DMode) ? 'block' : 'none';
+        let render2D = force2D || isManual2D;
+
+        const x_pO2 = Array.from({length: 41}, (_, i) => i * 2.5);
+        let y_Arr = [];
+        for (let i = 0; i <= 30; i++) {
+            let t = i / 30;
+            y_Arr.push(yInfo.rev ? yInfo.max - t*(yInfo.max - yInfo.min) : yInfo.min + t*(yInfo.max - yInfo.min));
+        }
+
+        let traces = [];
+        let targets = [];
+        if (showP1) targets.push({p: p1, color: '#dc3545', id: 1});
+        if (showP2) targets.push({p: p2, color: '#0d6efd', id: 2});
+
+        // ---------------- 【完全平面モード処理】 ----------------
+        if (isFlat2DMode) {
+            // 比較チェックボックスで選択された呼吸色素の参考曲線（p1の条件を基準）
+            let refEnv = showP1 ? p1 : (showP2 ? p2 : p1);
+            selectedPigments.forEach(pig => {
+                let col = pigmentColors[pig]?.x || [120,120,120];
+                let lineZ = x_pO2.map(x => calcSaturation(x, refEnv, pig).O2);
+                traces.push({
+                    x: x_pO2, y: lineZ, type: 'scatter', mode: 'lines',
+                    line: { color: `rgba(${col[0]},${col[1]},${col[2]},0.45)`, width: 2, dash: 'dash' },
+                    name: `${pig} (比較)`
+                });
+            });
+
+            targets.forEach(t => {
+                let sat = calcSaturation(t.p.pO2, t.p, t.p.pig);
+                let lineZ = x_pO2.map(x => calcSaturation(x, t.p, t.p.pig).O2);
+                traces.push({
+                    x: x_pO2, y: lineZ, type: 'scatter', mode: 'lines',
+                    line: { color: t.color, width: 4 }, name: t.p.label
+                });
+                traces.push({
+                    x: [t.p.pO2], y: [sat.O2], mode: 'markers+text', type: 'scatter',
+                    text: [`${t.p.label} (${sat.O2.toFixed(1)}%)`],
+                    textposition: t.id === 1 ? 'top center' : 'bottom center',
+                    textfont: { color: 'black', weight: 'bold' },
+                    marker: { size: 10, color: t.color, line: { color: 'white', width: 1 } },
+                    hoverinfo: 'skip', showlegend: false
+                });
+                traces.push({
+                    x: [t.p.pO2, t.p.pO2], y: [0, sat.O2], mode: 'lines', type: 'scatter',
+                    line: { color: t.color, width: 2, dash: 'dot' },
+                    showlegend: false, hoverinfo: 'skip'
+                });
+            });
+
+            updateStatus(targets);
+
+            let layout = {
+                margin: { l: 50, r: 20, b: 40, t: 20 },
+                dragmode: 'pan',
+                uirevision: 'flat2d',
+                xaxis: { title: 'pO₂ (mmHg)', range: [0, 100], zeroline: true, zerolinecolor: '#212529', zerolinewidth: 2 },
+                yaxis: { title: 'HbO₂ (%)', range: [0, 100], zeroline: true, zerolinecolor: '#212529', zerolinewidth: 2 },
+                showlegend: false, paper_bgcolor: 'white', plot_bgcolor: '#f8f9fa'
+            };
+            
+            Plotly.react('graph-container', traces, layout, plotlyConfig);
+            return;
+        }
+
+        // ---------------- 【3D / 2D投影モード処理】 ----------------
+        if (!render2D) {
+            let baseEnv = showP1 ? p1 : (showP2 ? p2 : p1); 
+            let bPH = showP1 ? baseMetabolicPH[1] : baseMetabolicPH[2];
+
+            selectedPigments.forEach(pig => {
+                let x_pts=[], y_pts=[], z_pts=[], vcol=[];
+                let Nx = x_pO2.length, Ny = y_Arr.length;
+                for (let r = 0; r < Ny; r++) {
+                    for (let c = 0; c < Nx; c++) {
+                        let env = { ...baseEnv }; 
+                        env[yVar] = y_Arr[r];
+                        if (yVar === 'pCO2') {
+                            let calcPH = calcPHFromPCO2(bPH, env.pCO2);
+                            env.pH = Math.max(varsInfo.pH.min, Math.min(varsInfo.pH.max, calcPH));
+                        }
+                        
+                        z_pts.push(calcSaturation(x_pO2[c], env, pig).O2);
+                        x_pts.push(x_pO2[c]); y_pts.push(y_Arr[r]);
+                        vcol.push(getRGB(c/(Nx-1), r/(Ny-1), pig));
+                    }
+                }
+                let i_id=[], j_id=[], k_id=[];
+                for (let r = 0; r < Ny-1; r++) {
+                    for (let c = 0; c < Nx-1; c++) {
+                        i_id.push(r*Nx+c, r*Nx+c+1); j_id.push(r*Nx+c+1, (r+1)*Nx+c+1); k_id.push((r+1)*Nx+c, (r+1)*Nx+c);
+                    }
+                }
+                traces.push({ type: 'mesh3d', x: x_pts, y: y_pts, z: z_pts, i: i_id, j: j_id, k: k_id, vertexcolor: vcol, name: pig, opacity: 0.4, hoverinfo: 'skip' });
+            });
+        }
+
+        targets.forEach(t => {
+            let sat = calcSaturation(t.p.pO2, t.p, t.p.pig);
+            if (render2D) {
+                let lineZ = x_pO2.map(x => calcSaturation(x, t.p, t.p.pig).O2);
+                traces.push({ x: x_pO2, y: Array(x_pO2.length).fill(t.p[yVar]), z: lineZ, type: 'scatter3d', mode: 'lines', line: {color: t.color, width: 6}, name: t.p.label });
+            }
+            traces.push({
+                x: [t.p.pO2], y: [t.p[yVar]], z: [sat.O2], mode: 'markers+text', type: 'scatter3d',
+                text: [`${t.p.label} (HbO₂ ${sat.O2.toFixed(1)}%)`], textposition: t.id === 1 ? 'top center' : 'bottom center',
+                textfont: { color: 'black', weight: 'bold' },
+                marker: { size: 6, color: t.color, line: { color: 'white', width: 1 } }, hoverinfo: 'skip'
+            });
+            traces.push({ x: [t.p.pO2, t.p.pO2], y: [t.p[yVar], t.p[yVar]], z: [0, sat.O2], mode: 'lines', type: 'scatter3d', line: { color: t.color, width: 2, dash: 'dot' }, showlegend: false, hoverinfo: 'skip' });
+        });
+
+        updateStatus(targets);
+
+        let layout = {
+            margin: { l: 0, r: 0, b: 0, t: 0 },
+            scene: {
+                xaxis: { title: 'pO₂ (mmHg)', range: [0, 100], zeroline: true, zerolinecolor: '#212529', zerolinewidth: 2 },
+                yaxis: { title: `${yInfo.name} (${yInfo.unit})`, range: [y_Arr[0], y_Arr[y_Arr.length-1]], zeroline: true, zerolinecolor: '#212529', zerolinewidth: 2 },
+                zaxis: { title: 'HbO₂ (%)', range: [0, 100], zeroline: true, zerolinecolor: '#212529', zerolinewidth: 2 },
+                camera: currentCamera, aspectmode: 'manual', aspectratio: { x: 1, y: 1, z: 0.8 }
+            },
+            showlegend: false, paper_bgcolor: 'white'
+        };
+        
+        Plotly.react('graph-container', traces, layout, plotlyConfig).then(() => {
+            if (!isPlotlyInitialized) {
+                document.getElementById('graph-container').on('plotly_relayout', function(eventdata) {
+                    if (eventdata['scene.camera']) {
+                        currentCamera = eventdata['scene.camera'];
+                    }
+                });
+                isPlotlyInitialized = true;
+            }
+        });
+    }
+
+    function setCamera(mode) {
+        if (isFlat2DMode) return;
+        if (mode === 'front') currentCamera = { eye: { x: 0, y: -2.3, z: 0.1 }, up: { x: 0, y: 0, z: 1 } }; 
+        else if (mode === 'angle') currentCamera = { eye: { x: -1.8, y: -1.8, z: 0.8 }, up: { x: 0, y: 0, z: 1 } }; 
+        Plotly.relayout('graph-container', { 'scene.camera': currentCamera });
+    }
+
+    function resetGraphZoom() {
+        if (isFlat2DMode) {
+            Plotly.relayout('graph-container', { 'xaxis.range': [0, 100], 'yaxis.range': [0, 100] });
+        } else {
+            setCamera(isManual2D ? 'front' : 'angle');
+        }
+    }
+
+    function toggleFlat2D() {
+        if (isManual2D) {
+            isManual2D = false;
+            let btn2d = document.getElementById('btn-2d-toggle');
+            btn2d.classList.replace('btn-success', 'btn-danger');
+            btn2d.innerText = '🎦 2D投影モード切替';
+        }
+
+        isFlat2DMode = !isFlat2DMode;
+        let btn = document.getElementById('btn-flat-toggle');
+        btn.classList.replace(isFlat2DMode ? 'btn-dark' : 'btn-info', isFlat2DMode ? 'btn-info' : 'btn-dark');
+        btn.innerText = isFlat2DMode ? '🌐 3Dメッシュに戻す' : '📈 完全平面モード';
+        
+        Plotly.purge('graph-container');
+        isPlotlyInitialized = false;
+        
+        document.getElementById('btn-cam-front').disabled = isFlat2DMode;
+        document.getElementById('btn-cam-angle').disabled = isFlat2DMode;
+        
+        updateGraph();
+    }
+
+    function toggleManual2D() {
+        if (isFlat2DMode) {
+            isFlat2DMode = false;
+            let btn = document.getElementById('btn-flat-toggle');
+            btn.classList.replace('btn-info', 'btn-dark');
+            btn.innerText = '📈 完全平面モード';
+            
+            document.getElementById('btn-cam-front').disabled = false;
+            document.getElementById('btn-cam-angle').disabled = false;
+            
+            Plotly.purge('graph-container');
+            isPlotlyInitialized = false;
+        }
+
+        isManual2D = !isManual2D;
+        let btn2d = document.getElementById('btn-2d-toggle');
+        btn2d.classList.replace(isManual2D ? 'btn-danger' : 'btn-success', isManual2D ? 'btn-success' : 'btn-danger');
+        btn2d.innerText = isManual2D ? '🌐 3Dメッシュに戻す' : '🎦 2D投影モード切替';
+        
+        if (isManual2D) {
+            currentCamera = { eye: { x: 0, y: -2.3, z: 0.1 }, up: { x: 0, y: 0, z: 1 } }; 
+        } else {
+            currentCamera = { eye: { x: -1.8, y: -1.8, z: 0.8 }, up: { x: 0, y: 0, z: 1 } }; 
+        }
+        updateGraph();
+    }
+
+    // 完全平面モード(2D)専用の2本指ピンチ拡大縮小
+    (function setupPinchZoom2D() {
+        const gd = document.getElementById('graph-container');
+        let pinchState = null;
+        let rafPending = false;
+
+        gd.addEventListener('touchstart', function(e) {
+            if (!isFlat2DMode || e.touches.length !== 2) {
+                pinchState = null;
+                return;
+            }
+            const fl = gd._fullLayout;
+            if (!fl || !fl.xaxis || !fl.yaxis || !fl._size) return;
+
+            const t1 = e.touches[0], t2 = e.touches[1];
+            const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+            if (dist < 10) return;
+
+            const rect = gd.getBoundingClientRect();
+            const cx = (t1.clientX + t2.clientX) / 2 - rect.left;
+            const cy = (t1.clientY + t2.clientY) / 2 - rect.top;
+
+            const rx = Math.min(1, Math.max(0, (cx - fl._size.l) / fl._size.w));
+            const ry = Math.min(1, Math.max(0, 1 - (cy - fl._size.t) / fl._size.h));
+
+            const xRange = [...fl.xaxis.range];
+            const yRange = [...fl.yaxis.range];
+
+            pinchState = {
+                dist0: dist,
+                xRange0: xRange,
+                yRange0: yRange,
+                rx: rx,
+                ry: ry,
+                dataX: xRange[0] + rx * (xRange[1] - xRange[0]),
+                dataY: yRange[0] + ry * (yRange[1] - yRange[0])
+            };
+        }, { passive: false });
+
+        gd.addEventListener('touchmove', function(e) {
+            if (!isFlat2DMode || !pinchState || e.touches.length !== 2) return;
+            e.preventDefault();
+
+            const t1 = e.touches[0], t2 = e.touches[1];
+            const dist1 = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+            if (dist1 < 10) return;
+
+            const scale = pinchState.dist0 / dist1;
+            const w0 = pinchState.xRange0[1] - pinchState.xRange0[0];
+            const h0 = pinchState.yRange0[1] - pinchState.yRange0[0];
+
+            const newW = Math.min(140, Math.max(5, w0 * scale));
+            const newH = Math.min(140, Math.max(5, h0 * scale));
+
+            const newX0 = pinchState.dataX - pinchState.rx * newW;
+            const newX1 = pinchState.dataX + (1 - pinchState.rx) * newW;
+            const newY0 = pinchState.dataY - pinchState.ry * newH;
+            const newY1 = pinchState.dataY + (1 - pinchState.ry) * newH;
+
+            if (!rafPending) {
+                rafPending = true;
+                requestAnimationFrame(() => {
+                    Plotly.relayout(gd, {
+                        'xaxis.range': [newX0, newX1],
+                        'yaxis.range': [newY0, newY1]
+                    });
+                    rafPending = false;
+                });
+            }
+        }, { passive: false });
+
+        gd.addEventListener('touchend', function(e) {
+            if (e.touches.length < 2) pinchState = null;
+        });
+    })();
+
+    document.addEventListener('DOMContentLoaded', () => { buildUI(); });
+
+    new ResizeObserver(() => {
+        let c = document.getElementById('graph-container');
+        if (c.offsetWidth > 0) Plotly.Plots.resize(c);
+    }).observe(document.getElementById('panel-center'));
+
+    // Service Worker 登録（PWA化）
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./sw.js', { scope: './' })
+                .catch(err => console.warn('SW registration failed:', err));
+        });
+    }
+</script>
+</body>
+</html>
